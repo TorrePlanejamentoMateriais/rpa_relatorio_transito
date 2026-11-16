@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Cruza FUP, Protocolos e Agendamentos. Requer: pip install openpyxl
 Sem argumentos: abre seletores de arquivos. CLI: python gerar_fup.py --fup ...
---protocolos ... --agendamentos ... --saida ...
+--protocolos ... --agendamentos ... --previsoes ... --saida ...
 Mantem todas as linhas FUP e todos os protocolos distintos por pedido/item.
 """
 import argparse
@@ -85,13 +85,64 @@ def ag_valor(value):
     return text
 
 
-def gerar(fup, protocolos, agendamentos, saida):
+
+def data_valida(value):
+    if isinstance(value, bool):
+        return None
+    v = ag_valor(value)
+    return v if isinstance(v, (datetime, date)) else None
+
+
+def carregar_previsoes(arquivo):
+    print('Lendo previsoes da aba APP...', flush=True)
+    wb = load_workbook(arquivo, read_only=True, data_only=True)
+    indice = {}
+    try:
+        if 'APP' not in wb.sheetnames:
+            raise ValueError('A planilha de previsoes nao possui a aba APP.')
+        ws = wb['APP']
+        # Ignora dimensao inflada por formatacao, sem limitar as linhas reais.
+        ws.reset_dimensions()
+        rows = ws.iter_rows(max_col=18, values_only=True)
+        mapa = None
+        for numero, r in enumerate(rows, 1):
+            m = {norm(v): i for i, v in enumerate(r) if v is not None}
+            if all(norm(v) in m for v in ('PO+ITEM', 'Previsao atual 1', 'Previsao atual 2')):
+                mapa = m
+                break
+            if numero >= 20:
+                break
+        if mapa is None:
+            raise ValueError('Cabecalho da aba APP nao encontrado: PO+ITEM, Previsao atual 1 e Previsao atual 2.')
+        conflitos = 0
+        for r in rows:
+            k = chave(r[mapa[norm('PO+ITEM')]])
+            if not k:
+                continue
+            d1 = data_valida(r[mapa[norm('Previsao atual 1')]])
+            d2 = data_valida(r[mapa[norm('Previsao atual 2')]])
+            if k not in indice:
+                indice[k] = (d1, d2)
+            else:
+                anterior = indice[k]
+                if any(a is not None and b is not None and a != b for a, b in zip(anterior, (d1, d2))):
+                    conflitos += 1
+                indice[k] = (anterior[0] or d1, anterior[1] or d2)
+        if conflitos:
+            raise ValueError(f'APP possui {conflitos} linha(s) com previsoes conflitantes para o mesmo PO+ITEM. Corrija as duplicidades antes de gerar.')
+    finally:
+        wb.close()
+    return indice
+
+def gerar(fup, protocolos, agendamentos, saida, previsoes):
     fup, protocolos, agendamentos, saida = map(lambda p: Path(p).resolve(), (fup, protocolos, agendamentos, saida))
-    if saida in (fup, protocolos, agendamentos):
+    previsoes = Path(previsoes).resolve()
+    if saida in (fup, protocolos, agendamentos, previsoes):
         raise ValueError('A saida nao pode substituir nenhum arquivo de entrada.')
     if saida.suffix.lower() != '.xlsx':
         raise ValueError('A saida precisa terminar em .xlsx.')
     saida.parent.mkdir(parents=True, exist_ok=True)
+    previsoes_app = carregar_previsoes(previsoes)
     print('[1/4] Lendo agendamentos...', flush=True)
     agenda = defaultdict(list)
     wb = load_workbook(agendamentos, read_only=True, data_only=True)
@@ -125,7 +176,7 @@ def gerar(fup, protocolos, agendamentos, saida):
     cont = Counter()
     temp = None
     try:
-        ws, linha, m, headers = localizar(origem, ['PO', 'Doc.compra', 'Itm', 'FtF', 'VAL PEND EF', 'QTD PEND na EM'])
+        ws, linha, m, headers = localizar(origem, ['PO', 'Doc.compra', 'Itm', 'FtF', 'VAL PEND EF', 'QTD PEND na EM', 'Dt.remessa'])
         out = destino.create_sheet('FUP Atualizada')
         out.freeze_panes = 'A2'
         for letra, dim in getattr(ws, 'column_dimensions', {}).items():
@@ -153,6 +204,10 @@ def gerar(fup, protocolos, agendamentos, saida):
             cont['Linhas FUP'] += 1
             doc = chave(vals[m[norm('Doc.compra')]])
             item = chave(vals[m[norm('Itm')]])
+            d1, d2 = previsoes_app.get(chave(vals[m[norm('PO')]]), (None, None))
+            data_final = d1 or d2 or vals[m[norm('Dt.remessa')]]
+            fonte_data = 'Previsao atual 1' if d1 else ('Previsao atual 2' if d2 else 'Dt.remessa original')
+            cont['Data: ' + fonte_data] += 1
             # PO e a concatenacao Doc.compra + Itm. Tupla evita colisoes.
             ps = indice.get((doc, item), [])
             if not ps:
@@ -169,15 +224,18 @@ def gerar(fup, protocolos, agendamentos, saida):
                     if cont['Linhas de saida'] >= 1048575:
                         raise ValueError('Resultado excede o limite de linhas do Excel.')
                     row = []
-                    for original in cells:
-                        c = WriteOnlyCell(out, value=original.value)
+                    for coluna, original in enumerate(cells):
+                        valor = data_final if coluna == m[norm('Dt.remessa')] else original.value
+                        c = WriteOnlyCell(out, value=valor)
                         if getattr(original, 'has_style', False):
                             c.font = copy(original.font)
                             c.fill = copy(original.fill)
                             c.border = copy(original.border)
                             c.alignment = copy(original.alignment)
                             c.number_format = original.number_format
-                        if original.data_type == 's':
+                        if coluna == m[norm('Dt.remessa')] and isinstance(valor, (datetime, date)):
+                            c.number_format = 'dd/mm/yyyy'
+                        if original.data_type == 's' and isinstance(valor, str):
                             c.data_type = 's'
                         row.append(c)
                     for v in (p, data_ag, st):
@@ -198,8 +256,9 @@ def gerar(fup, protocolos, agendamentos, saida):
         resumo.append(['Chave', 'FUP Doc.compra + Itm = Protocolos Doc.compras + Item.1'])
         resumo.append(['Multiplos resultados', 'Uma linha por protocolo e por Ag Data distintos; todas as linhas FUP mantidas.'])
         resumo.append(['Status', 'FtF = X OU VAL PEND EF = 0 OU QTD PEND na EM = 0. Vazios equivalem a zero, como no DAX.'])
+        resumo.append(['Prioridade Dt.remessa', 'APP Previsao atual 1 > APP Previsao atual 2 > Dt.remessa original. Cruzamento FUP PO = APP PO+ITEM.'])
         resumo.append(['Dados originais', 'Valores lidos do cache Excel. Salve e recalcule as entradas no Excel antes de executar.'])
-        for nome, path in [('FUP', fup), ('Protocolos', protocolos), ('Agendamentos', agendamentos)]:
+        for nome, path in [('FUP', fup), ('Protocolos', protocolos), ('Agendamentos', agendamentos), ('Previsoes APP', previsoes)]:
             resumo.append([nome, str(path)])
         resumo.column_dimensions['A'].width = 45
         resumo.column_dimensions['B'].width = 110
@@ -221,17 +280,17 @@ def gerar(fup, protocolos, agendamentos, saida):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for nome in ('fup', 'protocolos', 'agendamentos', 'saida'):
+    for nome in ('fup', 'protocolos', 'agendamentos', 'previsoes', 'saida'):
         parser.add_argument('--' + nome)
     args = parser.parse_args()
     root = None
     try:
-        if not all((args.fup, args.protocolos, args.agendamentos, args.saida)):
+        if not all((args.fup, args.protocolos, args.agendamentos, args.previsoes, args.saida)):
             import tkinter as tk
             from tkinter import filedialog
             root = tk.Tk()
             root.withdraw()
-            for nome in ('fup', 'protocolos', 'agendamentos'):
+            for nome in ('fup', 'protocolos', 'agendamentos', 'previsoes'):
                 if not getattr(args, nome):
                     path = filedialog.askopenfilename(title='Selecione: ' + nome.upper(), filetypes=[('Excel', '*.xlsx')])
                     if not path:
@@ -241,7 +300,7 @@ def main():
                 args.saida = filedialog.asksaveasfilename(title='Salvar nova FUP', initialfile='FUP_ATUALIZADA_' + datetime.now().strftime('%d.%m.%Y_%H%M%S') + '.xlsx', defaultextension='.xlsx', filetypes=[('Excel', '*.xlsx')])
                 if not args.saida:
                     return
-        gerar(args.fup, args.protocolos, args.agendamentos, args.saida)
+        gerar(args.fup, args.protocolos, args.agendamentos, args.saida, args.previsoes)
         if root:
             from tkinter import messagebox
             messagebox.showinfo('Concluido', 'Nova FUP salva em:\n' + args.saida)
