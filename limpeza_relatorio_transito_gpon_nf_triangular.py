@@ -121,7 +121,7 @@ def separar_identificador(valor):
 
 # Bases de localizacao: procurar junto ao script e na pasta do relatorio.
 # Para outra pasta, informe-a nesta variavel.
-PASTA_BASES_LOCALIZACAO = r"C:\Users\F252727\OneDrive - Claro SA\Planilha de Atendimento\Arquivos Relatorio de Transito"
+PASTA_BASES_LOCALIZACAO = r"C:\Users\F252727\OneDrive - Claro SA\Planilha de Atendimento\Repositorio\NF Triangulação"
 
 _UFS_TRANSITO = set("AC AL AP AM BA CE DF ES GO MA MT MS MG PA PB PR PE PI RJ RN RS RO RR SC SP SE TO".split())
 
