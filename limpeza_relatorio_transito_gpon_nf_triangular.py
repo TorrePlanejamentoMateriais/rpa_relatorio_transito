@@ -486,7 +486,7 @@ reservas_cliente_retira = set(cf["reserva"].dropna())
 #------------------------ fim conecta as planilhas ------------------------#
 
 #insere o arquivo em uma variavel
-arquivo_xlsx = Path(rf"C:\Users\F252727\OneDrive - Claro SA\Planilha de Atendimento\BI\BI_Relatorio_Transito\Dados_Transitos\Fatos\2026\novembro\relatorio_transito{data_hoje}.xlsx")
+arquivo_xlsx = Path(rf"C:\Users\F252727\OneDrive - Claro SA\Planilha de Atendimento\BI\BI_Relatorio_Transito\02_Dados\Modelo_BI\Fatos\2026\DEZEMBRO\relatorio_transito{data_hoje}.xlsx")
 
 #normaliza todas as colunas RESERVAS das planilhas.
 dfs = [rt, r2026, r11sp, r2025, cpe, sobn,lm,cf]
@@ -1059,6 +1059,5 @@ segundos = int(duracao % 60)
 print(f"Processamento: {minutos:.2f} minutos")
 
 
-#279022 - python
+#279022 - pytho
 #278470 - banco
-
